@@ -1,0 +1,1475 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>昆仑运输队 - 车辆信息管理系统</title>
+
+  <!-- 外部资源 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
+  
+  <script type="module">
+	import { html, render } from 'https://unpkg.com/lit-html?module';
+
+	const state = {
+	  records: [],
+	  sortState: { field: 'index', order: 'asc' },
+	  currentUnitPrice: 100,
+	  priceMode: 'unified',
+	  quickInput: { number: '', count: '' },
+	  errors: { quick: '', quickDuplicate: '' },
+	  showSuccessMessage: false,
+	  editingPriceIndex: -1,
+	  editingPriceValue: '',
+	  offlineMode: false,
+	  backupAvailable: false
+	};
+
+	const appContainer = document.getElementById('app');
+
+	document.addEventListener('DOMContentLoaded', () => {
+	  loadState();
+	  checkOfflineStatus();
+	  sortRecords();
+	  renderApp();
+	  bindEvents();
+	  setupOfflineDetection();
+	  checkBackupAvailability();
+	});
+
+	function checkOfflineStatus() {
+	  state.offlineMode = !navigator.onLine;
+	}
+
+	function setupOfflineDetection() {
+	  window.addEventListener('online', () => {
+		state.offlineMode = false;
+		renderApp();
+	  });
+	  
+	  window.addEventListener('offline', () => {
+		state.offlineMode = true;
+		renderApp();
+	  });
+	}
+
+	function checkBackupAvailability() {
+	  try {
+		const backup = localStorage.getItem('kunlunTransportBackup');
+		state.backupAvailable = !!backup;
+	  } catch (e) {
+		state.backupAvailable = false;
+	  }
+	}
+
+	function loadState() {
+	  try {
+		const savedState = localStorage.getItem('kunlunTransportState');
+		if (savedState) {
+		  const parsed = JSON.parse(savedState);
+		  state.records = parsed.records || [];
+		  state.currentUnitPrice = parsed.currentUnitPrice || 100;
+		  state.priceMode = parsed.priceMode || 'unified';
+		  state.records = state.records.filter(item =>
+			item.vehicleNumber && item.vehicleCount && item.unitPrice &&
+			/^\d{3,5}$/.test(item.vehicleNumber) &&
+			/^\d{1,2}$/.test(item.vehicleCount) &&
+			/^\d+$/.test(item.unitPrice)
+		  ).map(item => ({
+			vehicleNumber: String(item.vehicleNumber).trim(),
+			vehicleCount: String(item.vehicleCount).trim(),
+			unitPrice: String(item.unitPrice).trim(),
+			totalPrice: String(parseInt(item.vehicleCount) * parseInt(item.unitPrice)).trim()
+		  }));
+		}
+	  } catch (e) {
+		state.records = [];
+		state.currentUnitPrice = 100;
+		state.priceMode = 'unified';
+	  }
+	}
+
+	function saveState() {
+	  try {
+		const toSave = {
+		  records: state.records,
+		  currentUnitPrice: state.currentUnitPrice,
+		  priceMode: state.priceMode
+		};
+		localStorage.setItem('kunlunTransportState', JSON.stringify(toSave));
+	  } catch (e) {
+		alert('本地存储失败，请检查浏览器设置！');
+	  }
+	}
+
+	function createBackup() {
+	  try {
+		const backupData = {
+		  timestamp: new Date().toISOString(),
+		  records: state.records,
+		  currentUnitPrice: state.currentUnitPrice,
+		  priceMode: state.priceMode
+		};
+		localStorage.setItem('kunlunTransportBackup', JSON.stringify(backupData));
+		state.backupAvailable = true;
+		alert('备份创建成功！');
+	  } catch (e) {
+		alert('备份创建失败！');
+	  }
+	}
+
+	function restoreBackup() {
+	  try {
+		const backup = localStorage.getItem('kunlunTransportBackup');
+		if (!backup) {
+		  alert('没有可用的备份数据！');
+		  return;
+		}
+		
+		if (confirm('确定要恢复备份数据吗？当前数据将被覆盖！')) {
+		  const backupData = JSON.parse(backup);
+		  state.records = backupData.records || [];
+		  state.currentUnitPrice = backupData.currentUnitPrice || 100;
+		  state.priceMode = backupData.priceMode || 'unified';
+		  saveState();
+		  renderApp();
+		  alert('数据恢复成功！');
+		}
+	  } catch (e) {
+		alert('数据恢复失败！');
+	  }
+	}
+
+	function sortRecords() {
+	  state.records.sort((a, b) => {
+		if (state.sortState.field === 'index') {
+		  return state.sortState.order === 'asc' ? 1 : -1;
+		}
+		const valA = parseInt(a[state.sortState.field], 10) || 0;
+		const valB = parseInt(b[state.sortState.field], 10) || 0;
+		return state.sortState.order === 'asc' ? valA - valB : valB - valA;
+	  });
+	}
+
+	function togglePriceMode() {
+	  state.priceMode = state.priceMode === 'unified' ? 'independent' : 'unified';
+	  if (state.priceMode === 'unified') {
+		state.records.forEach(item => {
+		  item.unitPrice = state.currentUnitPrice.toString();
+		  item.totalPrice = (parseInt(item.vehicleCount) * state.currentUnitPrice).toString();
+		});
+	  }
+	  saveState();
+	  renderApp();
+	}
+
+	function updateAllTotalPrices() {
+	  if (state.priceMode === 'unified') {
+		state.records.forEach(item => {
+		  item.unitPrice = state.currentUnitPrice.toString();
+		  item.totalPrice = (parseInt(item.vehicleCount) * state.currentUnitPrice).toString();
+		});
+	  }
+	}
+
+	function validateVehicleNumber(number) {
+	  if (!/^\d{3,5}$/.test(number)) {
+		return '车号必须为3-5位数字';
+	  }
+	  return '';
+	}
+
+	function validateVehicleCount(count) {
+	  const num = parseInt(count);
+	  if (isNaN(num) || num < 1 || num > 99) {
+		return '车数必须为1-99之间的整数';
+	  }
+	  return '';
+	}
+
+	function validateUnitPrice(price) {
+	  const num = parseInt(price);
+	  if (isNaN(num) || num < 1 || num > 99999) {
+		return '单价必须为1-99999之间的整数';
+	  }
+	  return '';
+	}
+
+	function renderApp() {
+	  const totalCount = state.records.reduce((sum, item) => sum + parseInt(item.vehicleCount), 0);
+	  const totalPrice = state.records.reduce((sum, item) => sum + parseInt(item.totalPrice), 0);
+
+	  const tableColumns = [
+		{ key: 'index', label: '序号', sortable: true },
+		{ key: 'vehicleNumber', label: '车号', sortable: true },
+		{ key: 'vehicleCount', label: '车数', sortable: true },
+	  ];
+
+	  if (state.priceMode === 'independent') {
+		tableColumns.push({ key: 'unitPrice', label: '单价', sortable: true });
+	  }
+
+	  tableColumns.push(
+		{ key: 'totalPrice', label: '总价', sortable: true },
+		{ key: 'action', label: '操作', sortable: false }
+	  );
+
+	  const priceInputLabel = state.priceMode === 'unified' ? '统一单价（元/车）' : '新增单价（元/车）';
+	  const toggleButtonText = state.priceMode === 'unified' ? '单价统一模式' : '单价不统一模式';
+
+	  const template = html`
+		<div class="container">
+		  <div class="status-bar">
+			${state.offlineMode ? html`
+			  <div class="offline-indicator">
+				⚠️ 离线模式（数据将保存在本地）
+			  </div>
+			` : ''}
+		  </div>
+		  
+		  <h1 class="title">昆仑运输队</h1>
+
+		  <div class="card">
+			<div class="form-grid">
+			  <div class="form-group">
+				<label for="current-unit-price" class="form-label">${priceInputLabel}</label>
+				<input 
+				  type="number" 
+				  id="current-unit-price" 
+				  class="form-input"
+				  min="1" 
+				  max="99999"
+				  step="1" 
+				  .value=${state.currentUnitPrice}
+				  placeholder="请输入1-99999的整数"
+				  data-action="update-current-price"
+				>
+			  </div>
+			  <div class="form-group">
+				<label class="form-label">单价模式</label>
+				<button 
+				  class="app-btn app-btn-outline"
+				  data-action="toggle-price-mode"
+				>
+				  ${toggleButtonText}
+				</button>
+			  </div>
+			</div>
+		  </div>
+
+		  <div class="btn-group">
+			<button class="app-btn app-btn-secondary" data-action="open-quick-input">🚗 快速输入</button>
+			<button class="app-btn app-btn-danger" data-action="clear-data">🗑️ 清除数据</button>
+			<button class="app-btn app-btn-primary" data-action="take-screenshot">📊 生成汇总截图</button>
+			<button class="app-btn app-btn-primary" data-action="take-fallback-screenshot">🛡️ 兜底截图</button>
+			<button class="app-btn app-btn-secondary" data-action="export-excel">📋 导出表格</button>
+			<button class="app-btn app-btn-secondary" data-action="import-data">📥 导入数据</button>
+			<button class="app-btn app-btn-secondary" data-action="create-backup">💾 创建备份</button>
+			${state.backupAvailable ? html`
+			  <button class="app-btn app-btn-secondary" data-action="restore-backup">🔄 恢复备份</button>
+			` : ''}
+		  </div>
+
+		  <div class="card keyboard-shortcuts">
+			<div class="form-label mb-2">📋 快捷键提示：</div>
+			<div class="flex flex-wrap gap-4 text-xs text-gray-600">
+			  <div><kbd>Enter</kbd> 快速输入提交</div>
+			  <div><kbd>Tab</kbd> 快速输入切换</div>
+			  <div><kbd>Esc</kbd> 关闭弹窗</div>
+			  <div><kbd>Ctrl+D</kbd> 删除选中记录</div>
+			  <div><kbd>Ctrl+Q</kbd> 打开快速输入</div>
+			</div>
+		  </div>
+
+		  <div class="card">
+			<div class="table-container">
+			  <table class="basic-table">
+				<thead>
+				  <tr class="table-header">
+					${tableColumns.map(col => html`
+					  <th 
+						${col.sortable ? `data-sort="${col.key}"` : ''}
+						class="${col.sortable ? 'sortable' : ''} ${state.sortState.field === col.key ? 'sorted ' + state.sortState.order : ''}"
+					  >
+						${col.label}
+					  </th>
+					`)}
+				  </tr>
+				</thead>
+				<tbody>
+				  ${state.records.length === 0 
+					? html`<tr><td colspan="${tableColumns.length}" class="table-empty">暂无数据，请点击"快速输入"添加车辆信息</td></tr>`
+					: state.records.map((item, index) => html`
+						<tr class=${index % 2 === 0 ? 'table-row-even' : 'table-row-odd'}>
+						  <td>${index + 1}</td>
+						  <td>${item.vehicleNumber}</td>
+						  <td>${item.vehicleCount}</td>
+						  ${state.priceMode === 'independent' ? html`
+							<td class="price-edit-cell" @click=${() => startEditPrice(index)}>
+							  ${state.editingPriceIndex === index 
+								? html`
+								  <input 
+									type="number" 
+									class="price-edit-input"
+									value=${state.editingPriceValue}
+									@input=${(e) => updateEditingPrice(e.target.value)}
+									@blur=${() => finishEditPrice(index)}
+									@keydown=${(e) => e.key === 'Enter' && finishEditPrice(index)}
+									min="1"
+									max="99999"
+									autofocus
+								  />
+								`
+								: item.unitPrice
+							  }
+							</td>
+						  ` : ''}
+						  <td class="total-price">${item.totalPrice}</td>
+						  <td class="action-col">
+							<button class="app-btn app-btn-danger btn-xs" 
+									data-action="delete-record" 
+									data-index=${index}>
+							  删除
+							</button>
+						  </td>
+						</tr>
+					  `)
+				  }
+				</tbody>
+				<tfoot>
+				  <tr class="table-footer">
+					<td colspan="2"><strong>合计</strong></td>
+					<td><strong>${totalCount} 车</strong></td>
+					${state.priceMode === 'independent' ? html`<td><strong>-</strong></td>` : ''}
+					<td><strong>${totalPrice} 元</strong></td>
+					<td class="action-col"></td>
+				  </tr>
+				</tfoot>
+			  </table>
+			</div>
+		  </div>
+
+		  <!-- 快速输入模态框 -->
+		  <div id="modal-quick-input" class="modal" style="display: none">
+			<div class="modal-content">
+			  <div class="modal-header">
+				<h3 class="modal-title">快速输入车辆信息</h3>
+				<button class="modal-close" data-action="close-modal" data-target="modal-quick-input">×</button>
+			  </div>
+			  <div class="modal-body">
+				<div class="form-grid">
+				  <div class="form-group">
+					<label for="quick-number" class="form-label">车号（3-5位数字）</label>
+					<input 
+					  type="number" 
+					  id="quick-number" 
+					  class="form-input ${state.errors.quick || state.errors.quickDuplicate ? 'border-danger' : ''}"
+					  placeholder="例如：1001" 
+					  min="1"
+					  max="99999"
+					  .value=${state.quickInput.number}
+					  data-action="update-quick-input"
+					  data-field="number"
+					  autocomplete="off"
+					  autofocus
+					>
+				  </div>
+				  <div class="form-group">
+					<label for="quick-count" class="form-label">车数（1-2位数字）</label>
+					<input 
+					  type="number" 
+					  id="quick-count" 
+					  class="form-input ${state.errors.quick ? 'border-danger' : ''}"
+					  placeholder="例如：5" 
+					  min="1" 
+					  max="99"
+					  .value=${state.quickInput.count}
+					  data-action="update-quick-input"
+					  data-field="count"
+					  autocomplete="off"
+					>
+				  </div>
+				</div>
+				${state.errors.quick || state.errors.quickDuplicate ? html`
+				  <p class="error-text mt-2">
+					${state.errors.quick || state.errors.quickDuplicate}
+				  </p>
+				` : ''}
+				${state.showSuccessMessage ? html`
+				  <p class="success-text mt-2">
+					✅ 添加成功！${state.priceMode === 'unified' ? '统一单价' : '当前单价'}：${state.currentUnitPrice} 元/车
+				  </p>
+				` : ''}
+			  </div>
+			  <div class="modal-footer">
+				<button class="app-btn app-btn-primary" data-action="submit-quick-input">提交</button>
+				<button class="app-btn app-btn-secondary" data-action="close-modal" data-target="modal-quick-input">取消</button>
+			  </div>
+			</div>
+		  </div>
+
+		  <!-- 导入数据模态框 -->
+		  <div id="modal-import-data" class="modal" style="display: none">
+			<div class="modal-content">
+			  <div class="modal-header">
+				<h3 class="modal-title">导入数据</h3>
+				<button class="modal-close" data-action="close-modal" data-target="modal-import-data">×</button>
+			  </div>
+			  <div class="modal-body">
+				<p class="text-gray-600 mb-4">请选择CSV文件（格式：车号,车数,单价）</p>
+				<div class="form-group">
+				  <input type="file" id="import-file" accept=".csv,.txt" class="form-input py-2">
+				</div>
+				<div class="mt-4 p-3 bg-gray-50 rounded text-sm">
+				  <p class="font-medium mb-1">CSV格式示例：</p>
+				  <pre class="bg-white p-2 rounded text-xs">1001,5,100
+1002,3,120
+1003,8,110</pre>
+				  <p class="mt-2">注意：系统会自动计算总价，重复车号会自动跳过</p>
+				</div>
+			  </div>
+			  <div class="modal-footer">
+				<button class="app-btn app-btn-primary" data-action="process-import">导入</button>
+				<button class="app-btn app-btn-secondary" data-action="close-modal" data-target="modal-import-data">取消</button>
+			  </div>
+			</div>
+		  </div>
+
+		  <!-- 截图模板 -->
+		  <div id="screenshot-template" class="screenshot-container">
+			<div class="screenshot-header">
+			  <div class="screenshot-title">***昆仑运输队***</div>
+			  <div class="screenshot-title">★内部专用-快速算账小能手★</div>
+			  <div class="screenshot-time">${new Date().toLocaleString()}</div>
+			  ${state.priceMode === 'unified' ? html`
+				<div class="screenshot-mode">统一单价：${state.currentUnitPrice} 元/车</div>
+			  ` : ''}
+			</div>
+			<!-- 水印层：仅截图时可见 -->
+			<div id="wmForShot" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-30deg);font-size:28px;color:#ff000020;white-space:nowrap;pointer-events:none;opacity:0;">昆仑运输队 15230723577</div>
+			<div class="screenshot-table-container">
+			  <table class="basic-table screenshot-table">
+				<thead>
+				  <tr class="table-header">
+					<th>序号</th>
+					<th>车号</th>
+					<th>车数</th>
+					${state.priceMode === 'independent' ? html`<th>单价</th>` : ''}
+					<th>总价</th>
+				  </tr>
+				</thead>
+				<tbody>
+				  ${state.records.map((item, index) => html`
+					<tr class=${index % 2 === 0 ? 'table-row-even' : 'table-row-odd'}>
+					  <td>${index + 1}</td>
+					  <td>${item.vehicleNumber}</td>
+					  <td>${item.vehicleCount}</td>
+					  ${state.priceMode === 'independent' ? html`<td>${item.unitPrice}</td>` : ''}
+					  <td>${item.totalPrice}</td>
+					</tr>
+				  `)}
+				</tbody>
+				<tfoot>
+				  <tr class="table-footer">
+					<td colspan="2"><strong>合计</strong></td>
+					<td><strong>${totalCount} 车</strong></td>
+					${state.priceMode === 'independent' ? html`<td><strong>-</strong></td>` : ''}
+					<td><strong>${totalPrice} 元</strong></td>
+				  </tr>
+				</tfoot>
+			  </table>
+			</div>
+			<div class="screenshot-footer">
+			  <div class="footer-copyright">© 2025 亿网科技 15230723577版权所有</div>
+			  <div class="footer-reminder">对账确认：请司机核对数量与金额，如有异议请联系管理员</div>
+			</div>
+		  </div>
+		</div>
+	  `;
+
+	  render(template, appContainer);
+	  
+	  setTimeout(() => {
+		const editInputs = document.querySelectorAll('.price-edit-input');
+		if (editInputs.length > 0) {
+		  editInputs[0].focus();
+		}
+	  }, 10);
+	}
+
+	function startEditPrice(index) {
+	  if (state.priceMode !== 'independent') return;
+	  state.editingPriceIndex = index;
+	  state.editingPriceValue = state.records[index].unitPrice;
+	  renderApp();
+	}
+
+	function updateEditingPrice(value) {
+	  state.editingPriceValue = value;
+	}
+
+	function finishEditPrice(index) {
+	  const validationError = validateUnitPrice(state.editingPriceValue);
+	  if (validationError) {
+		alert(validationError);
+		state.editingPriceIndex = -1;
+		state.editingPriceValue = '';
+		renderApp();
+		return;
+	  }
+	  
+	  state.records[index].unitPrice = state.editingPriceValue;
+	  state.records[index].totalPrice = (parseInt(state.records[index].vehicleCount) * parseInt(state.editingPriceValue)).toString();
+	  state.editingPriceIndex = -1;
+	  state.editingPriceValue = '';
+	  saveState();
+	  renderApp();
+	}
+
+	function bindEvents() {
+	  appContainer.addEventListener('click', (e) => {
+		const action = e.target.dataset.action;
+		const index = e.target.dataset.index ? parseInt(e.target.dataset.index) : -1;
+		const target = e.target.dataset.target;
+		const sortField = e.target.dataset.sort;
+
+		if (sortField) {
+		  state.sortState.field = sortField;
+		  state.sortState.order = state.sortState.order === 'asc' ? 'desc' : 'asc';
+		  sortRecords();
+		  renderApp();
+		  return;
+		}
+
+		switch (action) {
+		  case 'toggle-price-mode':
+			togglePriceMode();
+			break;
+		  case 'open-quick-input':
+			openQuickInputModal();
+			break;
+		  case 'close-modal':
+			closeModal(target);
+			break;
+		  case 'delete-record':
+			deleteRecord(index);
+			break;
+		  case 'clear-data':
+			clearAllData();
+			break;
+		  case 'take-screenshot':
+			takeScreenshot();
+			break;
+		  case 'take-fallback-screenshot':
+			fallbackScreenshot();
+			break;
+		  case 'export-excel':
+			exportExcel();
+			break;
+		  case 'import-data':
+			openImportModal();
+			break;
+		  case 'process-import':
+			processImport();
+			break;
+		  case 'create-backup':
+			createBackup();
+			break;
+		  case 'restore-backup':
+			restoreBackup();
+			break;
+		  case 'submit-quick-input':
+			submitQuickInput();
+			break;
+		  default:
+			break;
+		}
+	  });
+
+	  appContainer.addEventListener('input', (e) => {
+		if (e.target.id === 'current-unit-price') {
+		  const value = e.target.value.trim();
+		  if (value && /^\d+$/.test(value) && parseInt(value) >= 1) {
+			state.currentUnitPrice = parseInt(value);
+			if (state.priceMode === 'unified') {
+			  updateAllTotalPrices();
+			}
+			saveState();
+			renderApp();
+		  }
+		} else if (e.target.dataset.action === 'update-quick-input') {
+		  const field = e.target.dataset.field;
+		  if (field === 'number' || field === 'count') {
+			state.quickInput[field] = e.target.value.trim();
+			if (field === 'number') state.errors.quickDuplicate = '';
+			if (field === 'count') state.errors.quick = '';
+			state.showSuccessMessage = false;
+		  }
+		}
+	  });
+
+	  document.addEventListener('keydown', (e) => {
+		const modal = document.getElementById('modal-quick-input');
+		if (modal && modal.style.display === 'flex') {
+		  const numberInput = document.getElementById('quick-number');
+		  const countInput = document.getElementById('quick-count');
+
+		  if (e.key === 'Escape') {
+			closeModal('modal-quick-input');
+		  } else if (numberInput === document.activeElement && (e.key === 'Enter' || e.key === 'Tab')) {
+			e.preventDefault();
+			countInput.focus();
+			countInput.select();
+			state.showSuccessMessage = false;
+		  } else if (countInput === document.activeElement && e.key === 'Enter') {
+			e.preventDefault();
+			submitQuickInput();
+		  }
+		}
+		
+		if (e.ctrlKey) {
+		  if (e.key === 'd' || e.key === 'D') {
+			e.preventDefault();
+			const selectedIndex = getSelectedRecordIndex();
+			if (selectedIndex !== -1) {
+			  deleteRecord(selectedIndex);
+			}
+		  } else if (e.key === 'q' || e.key === 'Q') {
+			e.preventDefault();
+			openQuickInputModal();
+		  }
+		}
+	  });
+	}
+
+	function getSelectedRecordIndex() {
+	  return state.records.length > 0 ? 0 : -1;
+	}
+
+	function openQuickInputModal() {
+	  const modal = document.getElementById('modal-quick-input');
+	  modal.style.display = 'flex';
+	  state.errors = { quick: '', quickDuplicate: '' };
+	  state.showSuccessMessage = false;
+	  renderApp();
+	  setTimeout(() => {
+		const numberInput = document.getElementById('quick-number');
+		numberInput.focus();
+		numberInput.select();
+	  }, 100);
+	}
+
+	function openImportModal() {
+	  const modal = document.getElementById('modal-import-data');
+	  modal.style.display = 'flex';
+	  const fileInput = document.getElementById('import-file');
+	  if (fileInput) {
+		fileInput.value = '';
+	  }
+	}
+
+	function closeModal(modalId) {
+	  const modal = document.getElementById(modalId);
+	  if (modal) {
+		modal.style.display = 'none';
+		if (modalId === 'modal-quick-input') {
+		  state.quickInput = { number: '', count: '' };
+		  state.errors = { quick: '', quickDuplicate: '' };
+		  state.showSuccessMessage = false;
+		}
+		renderApp();
+	  }
+	}
+
+	function submitQuickInput() {
+	  const numberInput = document.getElementById('quick-number');
+	  const countInput = document.getElementById('quick-count');
+	  const number = numberInput.value.trim();
+	  const count = countInput.value.trim();
+	  const currentPrice = state.currentUnitPrice;
+
+	  const numberError = validateVehicleNumber(number);
+	  if (numberError) {
+		state.errors.quick = numberError;
+		state.showSuccessMessage = false;
+		renderApp();
+		return;
+	  }
+
+	  const countError = validateVehicleCount(count);
+	  if (countError) {
+		state.errors.quick = countError;
+		state.showSuccessMessage = false;
+		renderApp();
+		return;
+	  }
+
+	  if (state.records.some(item => item.vehicleNumber === number)) {
+		state.errors.quickDuplicate = '该车号已存在，请输入其他车号';
+		state.showSuccessMessage = false;
+		renderApp();
+		return;
+	  }
+
+	  state.records.push({
+		vehicleNumber: number,
+		vehicleCount: count,
+		unitPrice: currentPrice.toString(),
+		totalPrice: (parseInt(count) * currentPrice).toString()
+	  });
+
+	  saveState();
+	  sortRecords();
+
+	  state.quickInput = { number: '', count: '' };
+	  state.errors = { quick: '', quickDuplicate: '' };
+	  state.showSuccessMessage = true;
+	  renderApp();
+
+	  requestAnimationFrame(() => {
+		numberInput.value = '';
+		countInput.value = '';
+		numberInput.focus();
+		numberInput.select();
+	  });
+
+	  setTimeout(() => {
+		if (state.showSuccessMessage) {
+		  state.showSuccessMessage = false;
+		  renderApp();
+		}
+	  }, 1500);
+	}
+
+	function processImport() {
+	  const fileInput = document.getElementById('import-file');
+	  if (!fileInput.files.length) {
+		alert('请先选择文件！');
+		return;
+	  }
+
+	  const file = fileInput.files[0];
+	  const reader = new FileReader();
+	  
+	  reader.onload = function(e) {
+		try {
+		  const content = e.target.result;
+		  const lines = content.split('\n').filter(line => line.trim());
+		  let importedCount = 0;
+		  let skippedCount = 0;
+		  
+		  lines.forEach((line, index) => {
+			if (index === 0 && isNaN(parseInt(line.split(',')[0]))) {
+			  return;
+			}
+			
+			const parts = line.split(',').map(part => part.trim());
+			if (parts.length >= 3) {
+			  const [vehicleNumber, vehicleCount, unitPrice] = parts;
+			  
+			  const numberError = validateVehicleNumber(vehicleNumber);
+			  const countError = validateVehicleCount(vehicleCount);
+			  const priceError = validateUnitPrice(unitPrice);
+			  
+			  if (numberError || countError || priceError) {
+				skippedCount++;
+				return;
+			  }
+			  
+			  if (state.records.some(item => item.vehicleNumber === vehicleNumber)) {
+				skippedCount++;
+				return;
+			  }
+			  
+			  state.records.push({
+				vehicleNumber,
+				vehicleCount,
+				unitPrice,
+				totalPrice: (parseInt(vehicleCount) * parseInt(unitPrice)).toString()
+			  });
+			  importedCount++;
+			}
+		  });
+		  
+		  if (importedCount > 0) {
+			saveState();
+			sortRecords();
+			closeModal('modal-import-data');
+			renderApp();
+			alert(`导入完成！成功导入 ${importedCount} 条记录，跳过 ${skippedCount} 条无效或重复记录。`);
+		  } else {
+			alert('没有成功导入任何记录，请检查文件格式！');
+		  }
+		} catch (error) {
+		  alert('文件解析失败，请检查文件格式！');
+		}
+	  };
+	  
+	  reader.readAsText(file);
+	}
+
+	function deleteRecord(index) {
+	  if (index >= 0 && index < state.records.length) {
+		if (confirm(`确定删除车号 ${state.records[index].vehicleNumber} 的记录吗？`)) {
+		  state.records.splice(index, 1);
+		  saveState();
+		  sortRecords();
+		  renderApp();
+		}
+	  }
+	}
+
+	function clearAllData() {
+	  if (state.records.length === 0) {
+		alert('暂无数据可清除！');
+		return;
+	  }
+
+	  if (confirm('确定清除所有数据？此操作不可恢复！')) {
+		state.records = [];
+		saveState();
+		renderApp();
+	  }
+	}
+
+	async function takeScreenshot() {
+	  if (state.records.length === 0) { alert('暂无数据，无法生成截图！'); return; }
+
+	  const screenshotTemplate = document.getElementById('screenshot-template');
+	  const wm = document.getElementById('wmForShot');
+	  wm.style.opacity = '1';
+	  screenshotTemplate.style.display = 'block';
+
+	  await new Promise(resolve => setTimeout(resolve, 50));
+
+	  try {
+		const canvas = await html2canvas(screenshotTemplate, {
+		  scale: 2,
+		  useCORS: false,
+		  backgroundColor: '#ffffff',
+		  logging: false,
+		  width: screenshotTemplate.offsetWidth,
+		  height: screenshotTemplate.offsetHeight
+		});
+		wm.style.opacity = '0';
+		showPreviewModal(canvas, false);
+	  } catch (error) {
+		wm.style.opacity = '0';
+		console.error('截图失败:', error);
+		alert('截图生成失败，请刷新页面重试！');
+	  } finally {
+		screenshotTemplate.style.display = 'none';
+	  }
+	}
+
+	function fallbackScreenshot() {
+	  if (state.records.length === 0) { alert('暂无数据，无法生成截图！'); return; }
+	  const canvas = document.createElement('canvas');
+	  const ctx = canvas.getContext('2d');
+	  const pad = 20;
+	  const rowH = 40;
+	  const cols = [
+		{ label: '序号', width: 60 },
+		{ label: '车号', width: 100 },
+		{ label: '车数', width: 80 },
+		...(state.priceMode === 'independent' ? [{ label: '单价', width: 80 }] : []),
+		{ label: '总价', width: 100 }
+	  ];
+	  const totalW = cols.reduce((sum, col) => sum + col.width, 0) + pad * 2;
+	  const totalH = 160 + pad * 2 + (state.records.length + 2) * rowH;
+	  canvas.width = totalW;
+	  canvas.height = totalH;
+
+	  ctx.fillStyle = '#ffffff';
+	  ctx.fillRect(0, 0, totalW, totalH);
+
+	  ctx.fillStyle = '#14b8a6';
+	  ctx.font = 'bold 22px sans-serif';
+	  ctx.textAlign = 'center';
+	  ctx.fillText('***昆仑运输队***', totalW / 2, pad + 30);
+	  ctx.font = 'bold 18px sans-serif';
+	  ctx.fillText('★内部专用-快速算账小能手★', totalW / 2, pad + 60);
+	  ctx.font = '14px sans-serif';
+	  ctx.fillText(new Date().toLocaleString(), totalW / 2, pad + 90);
+	  if (state.priceMode === 'unified') {
+		ctx.fillText(`统一单价：${state.currentUnitPrice} 元/车`, totalW / 2, pad + 120);
+	  }
+
+	  let y = pad + 160;
+	  ctx.fillStyle = '#14b8a6';
+	  ctx.fillRect(0, y - rowH + 10, totalW, rowH);
+
+	  ctx.fillStyle = '#ffffff';
+	  ctx.font = 'bold 16px sans-serif';
+	  ctx.textAlign = 'center';
+	  let x = 0;
+	  cols.forEach(col => {
+		ctx.fillText(col.label, x + col.width / 2, y);
+		x += col.width;
+	  });
+
+	  y += rowH;
+	  ctx.font = '16px sans-serif';
+	  state.records.forEach((item, index) => {
+		x = 0;
+		const values = [
+		  index + 1,
+		  item.vehicleNumber,
+		  item.vehicleCount,
+		  ...(state.priceMode === 'independent' ? [item.unitPrice] : []),
+		  item.totalPrice
+		];
+		values.forEach((val, i) => {
+		  ctx.fillStyle = i === values.length - 1 ? '#ef4444' : '#000000';
+		  ctx.fillText(val, x + cols[i].width / 2, y);
+		  x += cols[i].width;
+		});
+		y += rowH;
+	  });
+
+	  ctx.fillStyle = '#f3f4f6';
+	  ctx.fillRect(0, y - rowH + 10, totalW, rowH);
+	  ctx.fillStyle = '#000000';
+	  ctx.font = 'bold 16px sans-serif';
+	  x = 0;
+	  const totalRow = [
+		'',
+		'合计',
+		state.records.reduce((sum, item) => sum + parseInt(item.vehicleCount), 0) + '车',
+		...(state.priceMode === 'independent' ? [''] : []),
+		state.records.reduce((sum, item) => sum + parseInt(item.totalPrice), 0) + '元'
+	  ];
+	  totalRow.forEach((val, i) => {
+		ctx.fillText(val, x + cols[i].width / 2, y);
+		x += cols[i].width;
+	  });
+
+	  ctx.font = '12px sans-serif';
+	  ctx.fillStyle = '#6b7280';
+	  ctx.textAlign = 'center';
+	  ctx.fillText('© 2025 亿网科技 15230723577版权所有', totalW / 2, y + 30);
+	  ctx.fillStyle = '#3b82f6';
+	  ctx.fillText('对账确认：请司机核对数量与金额，如有异议请联系管理员', totalW / 2, y + 50);
+
+	  addWatermark(canvas);
+	  showPreviewModal(canvas, true);
+	}
+
+	function addWatermark(canvas) {
+	  const ctx = canvas.getContext('2d');
+	  ctx.save();
+	  ctx.globalAlpha = 0.28;
+	  ctx.fillStyle = '#ff000040';
+	  ctx.font = 'bold 24px sans-serif';
+	  ctx.textAlign = 'center';
+	  ctx.translate(canvas.width / 2, canvas.height / 2);
+	  ctx.rotate(-Math.PI / 6);
+	  ctx.fillText('昆仑运输 15230723577', 0, 0);
+	  ctx.restore();
+	  return canvas;
+	}
+
+	function exportExcel() {
+	  if (state.records.length === 0) { alert('暂无数据可导出！'); return; }
+	  const header = ['序号', '车号', '车数', ...(state.priceMode === 'independent' ? ['单价'] : []), '总价'];
+	  const rows = state.records.map((r, i) => [
+		i + 1,
+		r.vehicleNumber,
+		r.vehicleCount,
+		...(state.priceMode === 'independent' ? [r.unitPrice] : []),
+		r.totalPrice
+	  ]);
+	  const csv = '\uFEFF' + [header, ...rows].map(r => r.join(',')).join('\n');
+	  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+	  const link = document.createElement('a');
+	  link.href = URL.createObjectURL(blob);
+	  link.download = `昆仑运输队_${new Date().toLocaleDateString().replace(/\//g, '-')}.csv`;
+	  link.click();
+	}
+
+	function showPreviewModal(canvas, isFallback) {
+	  const modal = document.createElement('div');
+	  modal.className = 'modal';
+	  modal.style.display = 'flex';
+	  modal.innerHTML = `
+		<div class="modal-content">
+		  <div class="modal-header">
+			<h3 class="modal-title">${isFallback ? '兜底' : ''}截图预览</h3>
+			<button class="modal-close" data-action="close-screenshot-modal">×</button>
+		  </div>
+		  <div class="modal-body screenshot-preview-container">
+			<img src="${canvas.toDataURL('image/png')}" class="w-full h-auto" alt="昆仑运输队 - 车辆信息汇总表">
+		  </div>
+		  <div class="modal-footer">
+			<button class="app-btn app-btn-primary" data-action="download-screenshot">💾 下载截图</button>
+			<button class="app-btn app-btn-secondary" data-action="close-screenshot-modal">关闭</button>
+		  </div>
+		</div>`;
+	  document.body.appendChild(modal);
+
+	  const clickHandler = (e) => {
+		if (e.target.dataset.action === 'close-screenshot-modal') {
+		  document.body.removeChild(modal);
+		  document.body.removeEventListener('click', clickHandler);
+		}
+		if (e.target.dataset.action === 'download-screenshot') {
+		  const date = new Date().toLocaleDateString().replace(/\//g, '-');
+		  const modeSuffix = state.priceMode === 'unified' ? '_统一单价' : '_独立单价';
+		  const fallbackSuffix = isFallback ? '_兜底' : '';
+		  const a = document.createElement('a');
+		  a.href = canvas.toDataURL('image/png');
+		  a.download = `昆仑运输队_车辆信息汇总表_${date}${modeSuffix}${fallbackSuffix}.png`;
+		  a.click();
+		  document.body.removeChild(modal);
+		  document.body.removeEventListener('click', clickHandler);
+		}
+	  };
+	  
+	  document.body.addEventListener('click', clickHandler);
+
+	  const esc = e => {
+		if (e.key === 'Escape') {
+		  document.body.removeChild(modal);
+		  document.removeEventListener('keydown', esc);
+		  document.body.removeEventListener('click', clickHandler);
+		}
+	  };
+	  document.addEventListener('keydown', esc);
+	}
+  </script>
+
+  <script>
+	tailwind.config = {
+	  theme: {
+		extend: {
+		  colors: {
+			primary: '#2dd4bf',
+			secondary: '#3b82f6',
+			danger: '#ef4444',
+			success: '#10b981',
+		  },
+		}
+	  }
+	}
+  </script>
+
+  <style>
+	* {
+	  margin: 0;
+	  padding: 0;
+	  box-sizing: border-box;
+	  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	}
+	body {
+	  background-color: #f9fafb;
+	  padding: 12px;
+	  min-height: 100vh;
+	}
+	.container {
+	  max-width: 1200px;
+	  margin: 0 auto;
+	}
+	.status-bar {
+	  margin-bottom: 10px;
+	}
+	.offline-indicator {
+	  background-color: #fef3c7;
+	  border: 1px solid #f59e0b;
+	  color: #92400e;
+	  padding: 8px 12px;
+	  border-radius: 6px;
+	  font-size: 13px;
+	  text-align: center;
+	}
+	.title {
+	  font-size: 22px;
+	  font-weight: 600;
+	  color: #1f2937;
+	  text-align: center;
+	  margin-bottom: 20px;
+	}
+	.card {
+	  background-color: #ffffff;
+	  border-radius: 12px;
+	  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+	  padding: 16px;
+	  margin-bottom: 16px;
+	}
+	.keyboard-shortcuts {
+	  background-color: #f8fafc;
+	}
+	.keyboard-shortcuts kbd {
+	  background-color: #e2e8f0;
+	  padding: 2px 6px;
+	  border-radius: 4px;
+	  font-family: monospace;
+	  font-size: 11px;
+	  margin: 0 2px;
+	}
+	.form-grid {
+	  display: grid;
+	  grid-template-columns: 1fr;
+	  gap: 12px;
+	}
+	@media (min-width: 768px) {
+	  .form-grid {
+		grid-template-columns: 2fr 1fr;
+	  }
+	}
+	.form-group {
+	  display: flex;
+	  flex-direction: column;
+	  gap: 6px;
+	}
+	.form-label {
+	  font-size: 14px;
+	  font-weight: 500;
+	  color: #4b5563;
+	}
+	.form-input {
+	  width: 100%;
+	  padding: 10px;
+	  border: 1px solid #e5e7eb;
+	  border-radius: 8px;
+	  font-size: 16px;
+	  color: #1f2937;
+	  transition: border-color 0.2s ease;
+	}
+	.form-input:focus {
+	  outline: none;
+	  border-color: #2dd4bf;
+	  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.1);
+	}
+	.form-input.border-danger {
+	  border-color: #ef4444;
+	}
+	.error-text {
+	  font-size: 12px;
+	  color: #ef4444;
+	  margin-top: 4px;
+	  text-align: center;
+	}
+	.success-text {
+	  font-size: 12px;
+	  color: #10b981;
+	  margin-top: 4px;
+	  text-align: center;
+	}
+	.btn-group {
+	  display: flex;
+	  flex-wrap: wrap;
+	  gap: 10px;
+	  justify-content: center;
+	  margin-bottom: 16px;
+	}
+	.app-btn {
+	  padding: 10px 16px;
+	  border: none;
+	  border-radius: 8px;
+	  font-size: 14px;
+	  font-weight: 500;
+	  cursor: pointer;
+	  transition: background-color 0.2s ease;
+	  flex: 1;
+	  min-width: 100px;
+	  text-align: center;
+	}
+	.app-btn-primary {
+	  background-color: #2dd4bf;
+	  color: #ffffff;
+	}
+	.app-btn-primary:hover {
+	  background-color: #14b8a6;
+	}
+	.app-btn-secondary {
+	  background-color: #3b82f6;
+	  color: #ffffff;
+	}
+	.app-btn-secondary:hover {
+	  background-color: #2563eb;
+	}
+	.app-btn-danger {
+	  background-color: #ef4444;
+	  color: #ffffff;
+	}
+	.app-btn-danger:hover {
+	  background-color: #dc2626;
+	}
+	.app-btn-outline {
+	  background-color: transparent;
+	  border: 1px solid #3b82f6;
+	  color: #3b82f6;
+	}
+	.app-btn-outline:hover {
+	  background-color: #3b82f6;
+	  color: #ffffff;
+	}
+	.btn-xs {
+	  padding: 4px 8px;
+	  font-size: 11px;
+	  min-width: auto;
+	}
+	.table-container {
+	  overflow-x: auto;
+	  -webkit-overflow-scrolling: touch;
+	  padding: 0 4px;
+	}
+	.basic-table {
+	  width: 100%;
+	  border-collapse: collapse;
+	  background-color: #ffffff;
+	  font-size: 14px;
+	  table-layout: auto;
+	}
+	.basic-table th, .basic-table td {
+	  padding: 10px 12px;
+	  text-align: center;
+	  vertical-align: middle;
+	  border: 1px solid #e5e7eb;
+	  white-space: nowrap;
+	}
+	.basic-table .action-col {
+	  width: auto;
+	  padding: 10px 4px;
+	}
+	.basic-table th {
+	  cursor: pointer;
+	  font-size: 13px;
+	  transition: background-color 0.2s ease;
+	}
+	.table-header {
+	  background: linear-gradient(90deg, #2dd4bf, #14b8a6);
+	  color: #ffffff;
+	  font-weight: 600;
+	}
+	.table-row-even {
+	  background-color: #ffffff;
+	}
+	.table-row-odd {
+	  background-color: #f9fafb;
+	}
+	.table-empty {
+	  padding: 30px 10px;
+	  color: #6b7280;
+	  font-size: 14px;
+	  text-align: center;
+	}
+	.table-footer {
+	  background-color: #f3f4f6;
+	  font-weight: 600;
+	  color: #1f2937;
+	}
+	.price-edit-cell {
+	  position: relative;
+	  cursor: pointer;
+	  transition: background-color 0.2s;
+	}
+	.price-edit-cell:hover {
+	  background-color: #f0f9ff;
+	}
+	.price-edit-input {
+	  width: 100%;
+	  padding: 4px;
+	  border: 2px solid #3b82f6;
+	  border-radius: 4px;
+	  text-align: center;
+	  font-size: 14px;
+	}
+	.modal {
+	  position: fixed;
+	  inset: 0;
+	  background-color: rgba(0, 0, 0, 0.5);
+	  display: flex;
+	  align-items: center;
+	  justify-content: center;
+	  z-index: 10000;
+	  padding: 12px;
+	}
+	.modal-content {
+	  background-color: #ffffff;
+	  border-radius: 12px;
+	  width: 100%;
+	  max-width: 500px;
+	  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+	  overflow: hidden;
+	}
+	.modal-header {
+	  padding: 14px 16px;
+	  border-bottom: 1px solid #e5e7eb;
+	  display: flex;
+	  justify-content: space-between;
+	  align-items: center;
+	}
+	.modal-title {
+	  font-size: 16px;
+	  font-weight: 600;
+	  color: #1f2937;
+	}
+	.modal-close {
+	  background: none;
+	  border: none;
+	  font-size: 22px;
+	  color: #6b7280;
+	  cursor: pointer;
+	  transition: color 0.2s ease;
+	}
+	.modal-close:hover {
+	  color: #ef4444;
+	}
+	.modal-body {
+	  padding: 16px;
+	}
+	.modal-footer {
+	  padding: 14px 16px;
+	  border-top: 1px solid #e5e7eb;
+	  display: flex;
+	  justify-content: flex-end;
+	  gap: 10px;
+	}
+	.screenshot-container {
+	  display: none;
+	  width: 100%;
+	  max-width: 1200px;
+	  margin: 0 auto;
+	  background: #ffffff;
+	  padding: 24px;
+	  box-sizing: border-box;
+	  position: absolute;
+	  top: -9999px;
+	  left: -9999px;
+	  border-radius: 8px;
+	  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+	}
+	.screenshot-header {
+	  text-align: center;
+	  margin-bottom: 20px;
+	}
+	.screenshot-title {
+	  font-size: 18px;
+	  font-weight: 600;
+	  color: #1f2937;
+	  margin-bottom: 6px;
+	}
+	.screenshot-time {
+	  font-size: 13px;
+	  color: #6b7280;
+	  margin-bottom: 6px;
+	}
+	.screenshot-mode {
+	  font-size: 13px;
+	  color: #3b82f6;
+	  font-weight: 500;
+	}
+	.screenshot-table-container {
+	  overflow-x: auto;
+	  padding: 0;
+	}
+	.screenshot-table {
+	  width: 100%;
+	  margin: 0 auto;
+	}
+	.screenshot-footer {
+	  text-align: center;
+	  margin-top: 20px;
+	  font-size: 13px;
+	  color: #6b7280;
+	}
+	.footer-copyright {
+	  margin-bottom: 3px;
+	}
+	.footer-reminder {
+	  font-weight: 500;
+	  color: #3b82f6;
+	}
+	.screenshot-preview-container {
+	  max-height: calc(90vh - 120px);
+	  overflow-y: auto;
+	  padding: 0;
+	}
+	.screenshot-preview-container img {
+	  border-radius: 8px;
+	}
+	.sortable {
+	  position: relative;
+	  padding: 10px 8px;
+	  cursor: pointer;
+	  transition: all 0.2s ease;
+	}
+	.sortable:hover {
+	  background-color: rgba(255, 255, 255, 0.1);
+	}
+	.sorted {
+	  font-weight: 700;
+	  text-decoration: underline;
+	  text-underline-offset: 4px;
+	}
+
+	.basic-table tbody td:nth-last-child(2),
+	.screenshot-table tbody td:nth-last-child(2) {
+	  color: #ef4444;
+	  font-weight: 600;
+	}
+
+	#wmForShot {
+	  opacity: 0;
+	}
+	@media print, print * {
+	  #wmForShot {
+		opacity: 1;
+	  }
+	}
+
+	@media (min-width: 768px) {
+	  body {
+		padding: 16px;
+	  }
+	  .card {
+		padding: 24px;
+		margin-bottom: 24px;
+	  }
+	  .title {
+		font-size: 24px;
+		margin-bottom: 24px;
+	  }
+	  .app-btn {
+		padding: 12px 20px;
+		font-size: 16px;
+		min-width: 120px;
+	  }
+	  .btn-group {
+		gap: 12px;
+		margin-bottom: 24px;
+	  }
+	  .basic-table th, .basic-table td {
+		padding: 12px 16px;
+		font-size: 16px;
+	  }
+	  .basic-table th {
+		font-size: 14px;
+	  }
+	  .table-empty {
+		padding: 40px;
+		font-size: 16px;
+	  }
+	  .modal-header {
+		padding: 16px 24px;
+	  }
+	  .modal-title {
+		font-size: 18px;
+	  }
+	  .modal-body {
+		padding: 24px;
+	  }
+	  .modal-footer {
+		padding: 16px 24px;
+		gap: 12px;
+	  }
+	}
+  </style>
+</head>
+
+<body>
+  <div id="app"></div>
+</body>
+</html>
